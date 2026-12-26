@@ -18,6 +18,18 @@ const SUPABASE_KEY='sb_publishable_05sZOeQ_c_Kc3k75mnYSKw_Grxq_0p1';
 const OWNER_EMAIL='masato.hiroshima08@gmail.com';
 let sb=null;
 try{sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY)}catch(e){}
+// キャッシュ対策: 署名URLにタイムスタンプを付け、no-storeで取得する。
+async function downloadFresh(path){
+  try{
+    const {data,error}=await sb.storage.from('info-data').createSignedUrl(path,60);
+    if(!error&&data&&data.signedUrl){
+      const url=data.signedUrl+(data.signedUrl.includes('?')?'&':'?')+'t='+Date.now();
+      const res=await fetch(url,{cache:'no-store'});
+      if(res.ok)return {data:await res.blob(),error:null};
+    }
+  }catch(e){/* フォールバックへ */}
+  return sb.storage.from('info-data').download(path);
+}
 function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function show(html){document.getElementById('app').innerHTML=html}
 async function login(){
@@ -38,7 +50,7 @@ async function gate(){
     return;
   }
   show('<p>読み込み中…</p>');
-  const {data:blob,error}=await sb.storage.from('info-data').download('practice.html');
+  const {data:blob,error}=await downloadFresh('practice.html');
   if(error||!blob){
     show('<h2>読み込めませんでした</h2><p class="small">'+esc(error?error.message:'不明なエラー')+'</p><p><button onclick="gate()">再試行</button> <button onclick="logout()">ログアウト</button></p>');
     return;
