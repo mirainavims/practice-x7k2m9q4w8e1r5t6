@@ -1,0 +1,172 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>過去問演習の記録</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:-apple-system,"Hiragino Kaku Gothic ProN",sans-serif;background:#fff;color:#111;margin:0;line-height:1.6}
+header{position:sticky;top:0;background:#fff;border-bottom:1px solid #ccc;padding:10px 16px;z-index:5}
+h1{font-size:20px;margin:0}main{max-width:960px;margin:0 auto;padding:16px}
+button{font:inherit;background:#fff;border:1px solid #888;border-radius:10px;padding:9px 14px;cursor:pointer;font-size:16px}
+button.on{background:#2563eb;color:#fff;border-color:#2563eb}
+.controls{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.small{font-size:14px;color:#555}
+.item{display:flex;justify-content:space-between;gap:12px;width:100%;text-align:left;margin:8px 0;padding:12px 14px}
+.item .meta{color:#555;font-size:14px;white-space:nowrap}
+.undone{opacity:.75}.badge{display:inline-block;border:1px solid #999;border-radius:999px;padding:0 8px;font-size:13px;margin-left:6px}
+input,textarea,select{font:inherit;font-size:17px;padding:9px;border:1px solid #999;border-radius:8px;width:100%}
+label{display:block;margin:12px 0 4px;font-weight:600}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:640px){.grid{grid-template-columns:1fr}}
+.rec{border:1px solid #ccc;border-radius:10px;padding:10px 14px;margin:10px 0}
+.rec button{float:right;padding:4px 10px;font-size:14px}
+</style></head><body>
+<header><h1>過去問演習の記録</h1><div id="prog" class="small"></div></header>
+<main id="app"></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script>
+let CATALOG={categories:[]};
+let records=[]; // {id,itemId,date,score,max,minutes,memo,at}
+let curCat='all',query='',onlyUndone=false,curItem=null;
+let user=null,cloudOk=false;
+function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function allItems(){return CATALOG.categories.flatMap(c=>c.items.map(i=>({...i,catId:c.id,catName:c.name})))}
+function itemById(id){return allItems().find(i=>i.id===id)}
+function recsOf(id){return records.filter(r=>r.itemId===id).sort((a,b)=>b.date.localeCompare(a.date)||b.at-a.at)}
+function avgRate(id){const rs=recsOf(id).filter(r=>r.max>0);if(!rs.length)return null;return Math.round(rs.reduce((s,r)=>s+r.score/r.max,0)/rs.length*100)}
+function header(){
+  const items=allItems();const done=new Set(records.map(r=>r.itemId)).size;
+  document.getElementById('prog').textContent=`記録 ${records.length}件　実施済み ${done}/${items.length}項目`+(cloudOk?'　クラウド保存中':'　端末内保存（クラウド未接続）');
+}
+function saveLocal(){localStorage.setItem('practice-records-v1',JSON.stringify(records))}
+let saveTimer=null;
+function save(){
+  saveLocal();header();
+  if(!cloudOk||!user)return;
+  clearTimeout(saveTimer);
+  saveTimer=setTimeout(async()=>{
+    const {error}=await sb.from('practice_records').upsert({user_id:user.id,email:user.email,state:{records},updated_at:new Date().toISOString()});
+    if(error){cloudOk=false;header()}
+  },600);
+}
+function home(){
+  curItem=null;header();
+  let h='<div class="controls">';
+  h+=`<button class="${curCat==='all'?'on':''}" onclick="setCat('all')">すべて</button>`;
+  CATALOG.categories.forEach(c=>{h+=`<button class="${curCat===c.id?'on':''}" onclick="setCat('${c.id}')">${esc(c.name)}</button>`});
+  h+='</div>';
+  h+=`<div class="controls"><input style="flex:1;min-width:200px" placeholder="検索（年度・分野など）" value="${esc(query)}" oninput="query=this.value;renderList()">`;
+  h+=`<button class="${onlyUndone?'on':''}" onclick="onlyUndone=!onlyUndone;home()">未実施のみ</button>`;
+  h+=`<button onclick="recent()">最近の記録</button><button onclick="logout()">ログアウト</button></div>`;
+  h+='<div id="list"></div>';
+  document.getElementById('app').innerHTML=h;renderList();
+}
+function setCat(v){curCat=v;home()}
+function renderList(){
+  const el=document.getElementById('list');if(!el)return;
+  let items=allItems().filter(i=>curCat==='all'||i.catId===curCat);
+  if(query)items=items.filter(i=>(i.catName+i.label).includes(query));
+  if(onlyUndone)items=items.filter(i=>!recsOf(i.id).length);
+  if(!items.length){el.innerHTML='<p class="small">該当する項目がありません。</p>';return}
+  el.innerHTML=items.map(i=>{
+    const rs=recsOf(i.id);const avg=avgRate(i.id);
+    const meta=rs.length?`${rs.length}回　平均${avg}%　最新 ${esc(rs[0].date)} ${rs[0].score}/${rs[0].max}点`:'未実施';
+    return `<button class="item ${rs.length?'':'undone'}" onclick="openItem('${i.id}')"><span>${esc(i.label)}<span class="badge">${esc(i.catName)}</span>${i.meta?`<br><span class="small">${esc(i.meta)}</span>`:''}</span><span class="meta">${meta}</span></button>`;
+  }).join('');
+}
+function today(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
+function openItem(id){
+  curItem=itemById(id);header();
+  const rs=recsOf(id);const avg=avgRate(id);
+  let h=`<p><button onclick="home()">← 一覧</button></p><h2>${esc(curItem.label)}</h2>`;
+  h+=`<p class="small">${esc(curItem.catName)}${curItem.meta?'　'+esc(curItem.meta):''}　記録${rs.length}回${avg!==null?'　平均得点率'+avg+'%':''}</p>`;
+  h+='<h3>記録を追加</h3><div class="grid">';
+  h+=`<div><label>日付</label><input type="date" id="f-date" value="${today()}"></div>`;
+  h+=`<div><label>かかった時間（分）</label><input type="number" id="f-min" min="0" inputmode="numeric" placeholder="例 20"></div>`;
+  h+=`<div><label>点数</label><input type="number" id="f-score" min="0" step="0.5" inputmode="decimal" placeholder="例 32"></div>`;
+  h+=`<div><label>満点</label><input type="number" id="f-max" min="0" step="0.5" inputmode="decimal" placeholder="例 45"></div>`;
+  h+='</div>';
+  h+=`<label>間違えた理由メモ</label><textarea id="f-memo" rows="3" placeholder="例 根拠の取り違え、時間不足"></textarea>`;
+  h+=`<p><button class="on" onclick="addRecord()">保存する</button></p>`;
+  h+='<h3>履歴</h3>';
+  h+=rs.length?rs.map(recHtml).join(''):'<p class="small">まだ記録がありません。</p>';
+  document.getElementById('app').innerHTML=h;window.scrollTo(0,0);
+}
+function recHtml(r){
+  const it=itemById(r.itemId);
+  const rate=r.max>0?Math.round(r.score/r.max*100)+'%':'';
+  return `<div class="rec"><button onclick="delRecord('${r.id}')">削除</button><b>${esc(r.date)}</b>　${it?esc(it.label):''}<br>${r.score}/${r.max}点（${rate}）${r.minutes?'　'+r.minutes+'分':''}${r.memo?`<br><span class="small">${esc(r.memo)}</span>`:''}</div>`;
+}
+function addRecord(){
+  const date=document.getElementById('f-date').value||today();
+  const score=parseFloat(document.getElementById('f-score').value);
+  const max=parseFloat(document.getElementById('f-max').value);
+  const minutes=parseFloat(document.getElementById('f-min').value)||null;
+  const memo=document.getElementById('f-memo').value.trim();
+  if(isNaN(score)||isNaN(max)||max<=0){alert('点数と満点を入れてください');return}
+  records.push({id:Date.now()+'-'+Math.random().toString(36).slice(2,8),itemId:curItem.id,date,score,max,minutes,memo,at:Date.now()});
+  save();openItem(curItem.id);
+}
+function delRecord(id){
+  if(!confirm('この記録を削除しますか'))return;
+  records=records.filter(r=>r.id!==id);save();
+  if(curItem)openItem(curItem.id);else recent();
+}
+function recent(){
+  curItem=null;header();
+  const rs=[...records].sort((a,b)=>b.date.localeCompare(a.date)||b.at-a.at);
+  let h='<p><button onclick="home()">← 一覧</button></p><h2>最近の記録</h2>';
+  h+=rs.length?rs.map(recHtml).join(''):'<p class="small">まだ記録がありません。</p>';
+  document.getElementById('app').innerHTML=h;window.scrollTo(0,0);
+}
+// 本人限定: カタログは公開ファイルに含めず、Supabase Storage 非公開バケット info-data の
+// practice-catalog.json を、本人のGoogleアカウントでログインした時だけ読み込む。
+// 記録は practice_records テーブル（RLS own-row）に保存する。
+const SUPABASE_URL='https://bwpdilsfaizabnucwlth.supabase.co';
+const SUPABASE_KEY='sb_publishable_05sZOeQ_c_Kc3k75mnYSKw_Grxq_0p1';
+const OWNER_EMAIL='masato.hiroshima08@gmail.com';
+let sb=null;
+try{sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY)}catch(e){}
+function gateShow(html){document.getElementById('app').innerHTML=html}
+async function login(){
+  const {error}=await sb.auth.signInWithOAuth({provider:'google',options:{redirectTo:window.location.origin+window.location.pathname}});
+  if(error)gateShow('<h2>ログインできませんでした</h2><p class="small">'+esc(error.message)+'</p><p><button onclick="gate()">戻る</button></p>');
+}
+async function logout(){try{await sb.auth.signOut()}catch(e){}gate()}
+async function gate(){
+  if(!sb){gateShow('<h2>読み込みに失敗しました</h2><p class="small">通信環境を確認して再読み込みしてください。</p>');return}
+  gateShow('<p>確認中…</p>');
+  const {data:{session}}=await sb.auth.getSession();
+  if(!session){
+    gateShow('<h2>本人限定</h2><p class="small">この記録ページは本人のGoogleアカウントでログインした時だけ開けます。</p><p><button onclick="login()">Googleでログイン</button></p>');
+    return;
+  }
+  if((session.user.email||'')!==OWNER_EMAIL){
+    gateShow('<h2>本人限定</h2><p class="small">このアカウントでは開けません。本人のGoogleアカウントでログインし直してください。</p><p><button onclick="logout()">ログアウト</button></p>');
+    return;
+  }
+  user=session.user;
+  gateShow('<p>読み込み中…</p>');
+  const {data:blob,error}=await sb.storage.from('info-data').download('practice-catalog.json');
+  if(error||!blob){
+    gateShow('<h2>カタログを読み込めませんでした</h2><p class="small">'+esc(error?error.message:'不明なエラー')+'</p><p><button onclick="gate()">再試行</button> <button onclick="logout()">ログアウト</button></p>');
+    return;
+  }
+  try{CATALOG=JSON.parse(await blob.text())}catch(e){
+    gateShow('<h2>カタログを開けませんでした</h2><p class="small">'+esc(e.message)+'</p>');return;
+  }
+  // 記録: クラウドと端末内をidで統合（どちらかで記録した分を消さない）
+  let local=[];
+  try{local=JSON.parse(localStorage.getItem('practice-records-v1')||'[]')}catch(e){}
+  records=Array.isArray(local)?local:[];
+  const {data:row,error:rerr}=await sb.from('practice_records').select('state').eq('user_id',user.id).maybeSingle();
+  if(!rerr){
+    cloudOk=true;
+    const cloud=(row&&row.state&&Array.isArray(row.state.records))?row.state.records:[];
+    const seen=new Set(records.map(r=>r.id));
+    cloud.forEach(r=>{if(!seen.has(r.id))records.push(r)});
+    save();
+  }
+  home();
+}
+gate();
+</script></body></html>
